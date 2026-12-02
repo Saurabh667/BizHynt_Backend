@@ -1,0 +1,8 @@
+{
+	"command": "sh -c 'PYTHONPATH=packages python3 -m uvicorn config.asgi:application --host 0.0.0.0 --port ${X_ZOHO_CATALYST_LISTEN_PORT}'",
+	"build_path": "./deploy",
+    "stack": "python_3_12",
+    "env_variables": {},
+    "memory": 256,
+    "scripts": {}
+}

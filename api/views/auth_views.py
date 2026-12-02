@@ -11,6 +11,51 @@ from api.permissions import IsAuthenticated, IsAdminUser
 from api.helpers import safe_user, verify_password, hash_password, create_audit_log
 
 
+# class LoginView(APIView):
+#     permission_classes = [AllowAny]
+
+#     # def post(self, request):
+#     #     email = request.data.get('email', '').strip().lower()
+#     def post(self, request):
+#         raw_body = request._request.body
+#         parsed_data = request.data
+
+#         print(
+#             "LOGIN BODY DIAGNOSTIC:",
+#             {
+#                 "raw_body_length": len(raw_body),
+#                 "content_type": request.content_type,
+#                 "data_type": type(parsed_data).__name__,
+#                 "data_keys": list(parsed_data.keys())
+#                 if hasattr(parsed_data, "keys") else []
+#             },
+#             flush=True
+#         )
+
+#         email = request.data.get('email', '').strip().lower()
+#         password = request.data.get('password', '')
+
+#         if not email or not password:
+#             return Response(
+#                 {'success': False, 'message': 'Email and password are required.'},
+#                 status=status.HTTP_400_BAD_REQUEST
+#             )
+
+#         user = User.objects.filter(email=email).first()
+#         if not user or not user.is_active or not verify_password(password, user.password):
+#             return Response(    
+#                 {'success': False, 'message': 'Invalid email or password.'},
+#                 status=status.HTTP_401_UNAUTHORIZED
+#             )
+
+#         token = generate_token(user.id)
+#         return Response({
+#             'success': True,
+#             'message': 'Login successful.',
+#             'token': token,
+#             'user': safe_user(user)
+#         })
+
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -25,6 +70,7 @@ class LoginView(APIView):
             )
 
         user = User.objects.filter(email=email).first()
+
         if not user or not user.is_active or not verify_password(password, user.password):
             return Response(
                 {'success': False, 'message': 'Invalid email or password.'},
@@ -32,6 +78,7 @@ class LoginView(APIView):
             )
 
         token = generate_token(user.id)
+
         return Response({
             'success': True,
             'message': 'Login successful.',
@@ -39,7 +86,7 @@ class LoginView(APIView):
             'user': safe_user(user)
         })
 
-
+    
 class RegisterView(APIView):
     permission_classes = [IsAdminUser]
 

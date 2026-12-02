@@ -8,7 +8,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Load .env file
 dotenv.load_dotenv(BASE_DIR / '.env')
 
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-secret-key')
+# SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-secret-key')
+SECRET_KEY = os.getenv('SECRET_KEY')
+if not SECRET_KEY:
+    raise ValueError("SECRET_KEY environment variable is not set")
 DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 't')
 
 allowed_hosts_str = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1')
@@ -153,10 +156,18 @@ REST_FRAMEWORK = {
 }
 
 # Application Custom Secrets
-JWT_SECRET = os.getenv('JWT_SECRET', '0f8OvwKykw37CRTEReTT8SObggPxG9xqQVajEtEpneAdQLPik4icHx2/k6GVOvEz')
+# JWT_SECRET = os.getenv('JWT_SECRET')
+JWT_SECRET = os.getenv('JWT_SECRET')
+if not JWT_SECRET:
+    raise ValueError("JWT_SECRET is not configured")
+
 JWT_EXPIRES_DAYS = int(os.getenv('JWT_EXPIRES_DAYS', '7'))
 BCRYPT_ROUNDS = int(os.getenv('BCRYPT_ROUNDS', '12'))
-LEAD_IMPORT_SECURITY_KEY = os.getenv('LEAD_IMPORT_SECURITY_KEY', 'qwertyuiopasdfghjklqwertyuiopqwertyuiop')
+# LEAD_IMPORT_SECURITY_KEY = os.getenv('LEAD_IMPORT_SECURITY_KEY')
+
+LEAD_IMPORT_SECURITY_KEY = os.getenv('LEAD_IMPORT_SECURITY_KEY')
+if not LEAD_IMPORT_SECURITY_KEY:
+    raise ValueError("LEAD_IMPORT_SECURITY_KEY is not configured")
 
 # AWS S3 Settings
 AWS_REGION = os.getenv('AWS_REGION', 'ap-south-1')
@@ -167,8 +178,28 @@ AWS_SECRET_ACCESS_KEY = os.getenv('AWS_SECRET_ACCESS_KEY', '')
 # Super Admin Env Credentials
 SUPER_ADMIN_NAME = os.getenv('SUPER_ADMIN_NAME', 'Saurabh Yadav')
 SUPER_ADMIN_EMAIL = os.getenv('SUPER_ADMIN_EMAIL', 'saurabh@gmail.com')
-SUPER_ADMIN_PASSWORD = os.getenv('SUPER_ADMIN_PASSWORD', 'Saurabh@2006')
+# SUPER_ADMIN_PASSWORD = os.getenv('SUPER_ADMIN_PASSWORD')
+SUPER_ADMIN_PASSWORD = os.getenv('SUPER_ADMIN_PASSWORD')
 
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+
+
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+        },
+    },
+    'loggers': {
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+    },
+}
