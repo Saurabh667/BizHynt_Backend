@@ -23,7 +23,7 @@ report = []
 
 report.append("# API HEALTH CHECK & FUNCTIONAL TESTING REPORT")
 report.append(f"**Generated:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ")
-report.append(f"**Test Target:** SalesGenerator Backend (Django REST Framework / MySQL 8.0)  ")
+report.append(f"**Test Target:** BizHynt Backend (Django REST Framework / MySQL 8.0)  ")
 report.append(f"**QA Lead:** Senior Backend QA Engineer & API Testing Specialist  ")
 report.append(f"**Environment:** Windows / Python 3.12 / Django 5.2.19 / MySQL 8.0.45 (`rts_lead_tracker`)  ")
 report.append("")
@@ -33,7 +33,7 @@ report.append("")
 # 1. Executive Summary & Quality Dashboard
 report.append("## 1. Executive Summary & Quality Dashboard")
 report.append("")
-report.append("A complete functional health check, role-based authorization verification, CRUD validation, database integrity audit, and security review were conducted on the SalesGenerator REST API backend.")
+report.append("A complete functional health check, role-based authorization verification, CRUD validation, database integrity audit, and security review were conducted on the BizHynt REST API backend.")
 report.append("")
 report.append("### Key Testing Metrics")
 report.append("")

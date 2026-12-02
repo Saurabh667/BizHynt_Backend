@@ -1,6 +1,8 @@
 # Python
 __pycache__/
 *.py[cod]
+.pytest_cache/
+staticfiles/
 *$py.class
 *.so
 .Python
@@ -62,3 +64,8 @@ desktop.ini
 *.swp
 *.swo
 *.orig
+
+
+# Deployment artifacts
+deploy/packages/
+SalesGeneratorAPI.zip

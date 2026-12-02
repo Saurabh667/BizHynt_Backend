@@ -8,11 +8,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Load .env file
 dotenv.load_dotenv(BASE_DIR / '.env')
 
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-secret-key')
+# SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-secret-key')
+SECRET_KEY = os.getenv('SECRET_KEY')
+if not SECRET_KEY:
+    raise ValueError("SECRET_KEY environment variable is not set")
 DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 't')
 
 allowed_hosts_str = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1')
-ALLOWED_HOSTS = [h.strip() for h in allowed_hosts_str.split(',') if h.strip()] + ['testserver', '*']
+
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in allowed_hosts_str.split(',')
+    if host.strip()
+]
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -33,6 +41,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -61,17 +70,34 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database - Existing MySQL database
+# DATABASES = {
+#     'default': {
+#         'ENGINE': 'django.db.backends.mysql',
+#         'NAME': os.getenv('DB_NAME', 'rts_lead_tracker'),
+#         'USER': os.getenv('DB_USER', 'root'),
+#         'PASSWORD': os.getenv('DB_PASSWORD', 'Yadav@1977'),
+#         'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+#         'PORT': os.getenv('DB_PORT', '3306'),
+#         'OPTIONS': {
+#             'charset': 'utf8mb4',
+#             'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+#         },
+#     }
+# }
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
-        'NAME': os.getenv('DB_NAME', 'rts_lead_tracker'),
-        'USER': os.getenv('DB_USER', 'root'),
-        'PASSWORD': os.getenv('DB_PASSWORD', 'Yadav@1977'),
-        'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-        'PORT': os.getenv('DB_PORT', '3306'),
+        'NAME': os.getenv('DB_NAME'),
+        'USER': os.getenv('DB_USER'),
+        'PASSWORD': os.getenv('DB_PASSWORD'),
+        'HOST': os.getenv('DB_HOST'),
+        'PORT': os.getenv('DB_PORT', '4000'),
         'OPTIONS': {
             'charset': 'utf8mb4',
-            'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+            'ssl': {
+                'ca': str(BASE_DIR / os.getenv('DB_SSL_CA')),
+            },
         },
     }
 }
@@ -85,24 +111,32 @@ USE_TZ = True
 APPEND_SLASH = False
 
 STATIC_URL = 'static/'
+STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # CORS Settings
-client_urls = os.getenv('CLIENT_URL', 'http://localhost:5173').split(',')
-CORS_ALLOWED_ORIGINS = [u.strip().rstrip('/') for u in client_urls if u.strip()]
-CORS_ALLOW_ALL_ORIGINS = True  # Allows smooth development across ports
-CORS_ALLOW_CREDENTIALS = False
-CORS_ALLOW_HEADERS = [
-    'accept',
-    'accept-encoding',
-    'authorization',
-    'content-type',
-    'dnt',
-    'origin',
-    'user-agent',
-    'x-csrftoken',
-    'x-requested-with',
-    'x-import-key',
+# client_urls = os.getenv('CLIENT_URL', 'https://bizhynt.vercel.app/').split(',')
+client_urls = os.getenv('CLIENT_URL','http://localhost:5173').split(',')
+# CORS_ALLOWED_ORIGINS = [u.strip().rstrip('/') for u in client_urls if u.strip()]
+# CORS_ALLOW_ALL_ORIGINS = False  # Allows smooth development across ports
+# CORS_ALLOW_CREDENTIALS = True
+# CORS_ALLOW_HEADERS = [
+#     'accept',
+#     'accept-encoding',
+#     'authorization',
+#     'content-type',
+#     'dnt',
+#     'origin',
+#     'user-agent',
+#     'x-csrftoken',
+#     'x-requested-with',
+#     'x-import-key',
+# ]
+CORS_ALLOW_ALL_ORIGINS = False
+
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
 ]
 
 # REST Framework Configuration
@@ -122,10 +156,18 @@ REST_FRAMEWORK = {
 }
 
 # Application Custom Secrets
-JWT_SECRET = os.getenv('JWT_SECRET', '0f8OvwKykw37CRTEReTT8SObggPxG9xqQVajEtEpneAdQLPik4icHx2/k6GVOvEz')
+# JWT_SECRET = os.getenv('JWT_SECRET')
+JWT_SECRET = os.getenv('JWT_SECRET')
+if not JWT_SECRET:
+    raise ValueError("JWT_SECRET is not configured")
+
 JWT_EXPIRES_DAYS = int(os.getenv('JWT_EXPIRES_DAYS', '7'))
 BCRYPT_ROUNDS = int(os.getenv('BCRYPT_ROUNDS', '12'))
-LEAD_IMPORT_SECURITY_KEY = os.getenv('LEAD_IMPORT_SECURITY_KEY', 'qwertyuiopasdfghjklqwertyuiopqwertyuiop')
+# LEAD_IMPORT_SECURITY_KEY = os.getenv('LEAD_IMPORT_SECURITY_KEY')
+
+LEAD_IMPORT_SECURITY_KEY = os.getenv('LEAD_IMPORT_SECURITY_KEY')
+if not LEAD_IMPORT_SECURITY_KEY:
+    raise ValueError("LEAD_IMPORT_SECURITY_KEY is not configured")
 
 # AWS S3 Settings
 AWS_REGION = os.getenv('AWS_REGION', 'ap-south-1')
@@ -136,4 +178,9 @@ AWS_SECRET_ACCESS_KEY = os.getenv('AWS_SECRET_ACCESS_KEY', '')
 # Super Admin Env Credentials
 SUPER_ADMIN_NAME = os.getenv('SUPER_ADMIN_NAME', 'Saurabh Yadav')
 SUPER_ADMIN_EMAIL = os.getenv('SUPER_ADMIN_EMAIL', 'saurabh@gmail.com')
-SUPER_ADMIN_PASSWORD = os.getenv('SUPER_ADMIN_PASSWORD', 'Saurabh@2006')
+# SUPER_ADMIN_PASSWORD = os.getenv('SUPER_ADMIN_PASSWORD')
+SUPER_ADMIN_PASSWORD = os.getenv('SUPER_ADMIN_PASSWORD')
+
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True

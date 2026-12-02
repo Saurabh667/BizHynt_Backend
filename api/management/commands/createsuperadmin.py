@@ -6,7 +6,7 @@ from api.helpers import hash_password
 
 
 class Command(BaseCommand):
-    help = 'Create, promote, or sync a super admin user for SalesGenerator'
+    help = 'Create, promote, or sync a super admin user for BizHynt'
 
     def add_arguments(self, parser):
         parser.add_argument('--from-env', action='store_true', help='Sync Super Admin credentials directly from .env')
