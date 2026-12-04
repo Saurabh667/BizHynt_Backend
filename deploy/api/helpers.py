@@ -1,7 +1,77 @@
+import math
 import bcrypt
-from datetime import datetime
 from django.conf import settings
-from .models import AuditLog
+from django.db.models import Prefetch
+from .models import AuditLog, Lead, LeadNote, LeadFollowUp, LeadAssignmentHistory
+
+
+LEAD_SUMMARY_SELECT_RELATED = ('domain_type', 'assigned_to', 'created_by')
+LEAD_DETAIL_SELECT_RELATED = ('domain_type', 'assigned_to', 'created_by', 'customer')
+
+
+def lead_detail_prefetch():
+    """Return Prefetch objects that eagerly load all nested lead detail relations."""
+    return (
+        Prefetch(
+            'notes',
+            queryset=LeadNote.objects.select_related('created_by').order_by('id'),
+        ),
+        Prefetch(
+            'follow_ups',
+            queryset=LeadFollowUp.objects.select_related('created_by').order_by('id'),
+        ),
+        Prefetch(
+            'assignment_history',
+            queryset=LeadAssignmentHistory.objects.select_related(
+                'from_user', 'to_user', 'performed_by'
+            ).order_by('-created_at'),
+        ),
+    )
+
+
+def get_lead_detail_queryset():
+    return Lead.objects.select_related(*LEAD_DETAIL_SELECT_RELATED).prefetch_related(
+        *lead_detail_prefetch()
+    )
+
+
+def paginate_queryset(qs, request, default_page_size=25, max_page_size=100, total=None):
+    """
+    Slice a queryset using `page` and `pageSize`/`limit`/`page_size` query params.
+    Returns `(items_list, pagination_meta)`.
+    """
+    raw_page = request.query_params.get('page', 1)
+    raw_size = (
+        request.query_params.get('pageSize')
+        or request.query_params.get('limit')
+        or request.query_params.get('page_size')
+        or default_page_size
+    )
+    try:
+        page = max(1, int(raw_page))
+    except (ValueError, TypeError):
+        page = 1
+    try:
+        page_size = max(1, min(int(raw_size), max_page_size))
+    except (ValueError, TypeError):
+        page_size = default_page_size
+
+    if total is None:
+        total = qs.count()
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+    if page > total_pages:
+        page = total_pages
+    offset = (page - 1) * page_size
+    items = list(qs[offset:offset + page_size])
+    meta = {
+        'page': page,
+        'pageSize': page_size,
+        'total': total,
+        'totalPages': total_pages,
+        'hasNext': page < total_pages,
+        'hasPrev': page > 1,
+    }
+    return items, meta
 
 
 def hash_password(password: str) -> str:
@@ -98,6 +168,65 @@ def present_assignment_history(h):
     }
 
 
+def _present_domain_type(x):
+    if getattr(x, 'domain_type', None):
+        return {
+            'id': x.domain_type.id,
+            'name': x.domain_type.name,
+            'description': x.domain_type.description,
+            'isActive': bool(x.domain_type.is_active),
+        }
+    return None
+
+
+def present_lead_summary(x):
+    """Lightweight lead summary for list, admin, team, follow-up, and dashboard views."""
+    if not x:
+        return None
+
+    domain_type = _present_domain_type(x)
+    creator = safe_user(x.created_by) if getattr(x, 'created_by', None) else None
+    assignee = safe_user(x.assigned_to) if getattr(x, 'assigned_to', None) else None
+
+    return {
+        'id': x.id,
+        '_id': x.id,
+        'name': x.name,
+        'email': x.email,
+        'phone': x.phone,
+        'company': x.company,
+        'website': x.website,
+        'address': x.address,
+        'primaryDomain': x.primary_domain,
+        'finalDomain': x.final_domain,
+        'country': x.country,
+        'state': x.state,
+        'city': x.city,
+        'pincode': x.pincode,
+        'reviewSentiment': x.review_sentiment,
+        'leadScore': float(x.lead_score) if x.lead_score is not None else None,
+        'googleRating': float(x.google_rating) if x.google_rating is not None else None,
+        'googleReviewCount': x.google_review_count,
+        'source': x.source,
+        'status': x.status,
+        'followUpDate': x.follow_up_date.isoformat() if x.follow_up_date else None,
+        'lastContactedAt': x.last_contacted_at.isoformat() if x.last_contacted_at else None,
+        'wonAt': x.won_at.isoformat() if x.won_at else None,
+        'lostAt': x.lost_at.isoformat() if x.lost_at else None,
+        'lostReason': x.lost_reason,
+        'creationMethod': x.creation_method,
+        'createdBy': x.created_by_id,
+        'assignedToId': x.assigned_to_id,
+        'companyId': x.assigned_to_id,
+        'domainTypeId': x.domain_type_id,
+        'createdAt': x.created_at.isoformat() if x.created_at else None,
+        'updatedAt': x.updated_at.isoformat() if x.updated_at else None,
+        'domainType': domain_type,
+        'creator': creator,
+        'assignee': assignee,
+    }
+
+
 def present_lead(x):
     if not x:
         return None
@@ -109,17 +238,19 @@ def present_lead(x):
     follow_ups_list = [present_follow_up(f) for f in follow_ups_qs.all()] if hasattr(follow_ups_qs, 'all') else []
 
     history_qs = getattr(x, 'assignment_history', None)
-    history_list = [present_assignment_history(h) for h in history_qs.all().order_by('-created_at')] if hasattr(history_qs, 'all') else []
+    if hasattr(history_qs, 'all'):
+        # Read .all() directly (ordered by Prefetch) and sort in Python as a safe fallback
+        # so calling .order_by() never invalidates an already-populated prefetch cache.
+        history_items = sorted(
+            history_qs.all(),
+            key=lambda h: h.created_at.timestamp() if h.created_at else 0,
+            reverse=True,
+        )
+        history_list = [present_assignment_history(h) for h in history_items]
+    else:
+        history_list = []
 
-    domain_type = None
-    if getattr(x, 'domain_type', None):
-        domain_type = {
-            'id': x.domain_type.id,
-            'name': x.domain_type.name,
-            'description': x.domain_type.description,
-            'isActive': bool(x.domain_type.is_active),
-        }
-
+    domain_type = _present_domain_type(x)
     creator = safe_user(x.created_by) if getattr(x, 'created_by', None) else None
     assignee = safe_user(x.assigned_to) if getattr(x, 'assigned_to', None) else None
 
@@ -190,6 +321,7 @@ def present_lead(x):
         'creationMethod': x.creation_method,
         'createdBy': x.created_by_id,
         'assignedToId': x.assigned_to_id,
+        'companyId': x.assigned_to_id,
         'domainTypeId': x.domain_type_id,
         'createdAt': x.created_at.isoformat() if x.created_at else None,
         'updatedAt': x.updated_at.isoformat() if x.updated_at else None,

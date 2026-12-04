@@ -189,11 +189,18 @@ class TeamDetailView(APIView):
                 }
             })
 
-        unassigned_leads = Lead.objects.filter(
-            domain_type_id=team.domain_type_id,
-            assigned_to__isnull=True,
-            creation_method__in=['excel_import', 'api_import']
-        ).exclude(status__in=['won', 'lost']).order_by('-created_at')
+        from api.helpers import LEAD_SUMMARY_SELECT_RELATED, present_lead_summary
+
+        unassigned_leads = (
+            Lead.objects.filter(
+                domain_type_id=team.domain_type_id,
+                assigned_to__isnull=True,
+                creation_method__in=['excel_import', 'api_import']
+            )
+            .exclude(status__in=['won', 'lost'])
+            .select_related(*LEAD_SUMMARY_SELECT_RELATED)
+            .order_by('-created_at')
+        )
 
         return Response({
             'success': True,
@@ -210,7 +217,7 @@ class TeamDetailView(APIView):
                 },
                 'members': members_list
             },
-            'unassignedLeads': [present_lead(l) for l in unassigned_leads]
+            'unassignedLeads': [present_lead_summary(l) for l in unassigned_leads]
         })
 
     def put(self, request, id):

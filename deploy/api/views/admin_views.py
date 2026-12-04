@@ -5,7 +5,14 @@ from django.db.models import Count, Max, Q
 
 from api.models import User, Lead, Customer, DomainType, Team, AuditLog
 from api.permissions import IsAdminUser
-from api.helpers import safe_user, present_lead
+from api.helpers import (
+    LEAD_SUMMARY_SELECT_RELATED,
+    get_lead_detail_queryset,
+    paginate_queryset,
+    present_lead,
+    present_lead_summary,
+    safe_user,
+)
 
 
 class AdminOverviewView(APIView):
@@ -13,8 +20,6 @@ class AdminOverviewView(APIView):
 
     def get(self, request):
         total_users = User.objects.filter(role__in=['admin', 'lead_user'], is_active=True).count()
-        total_leads = Lead.objects.count()
-        unassigned_leads = Lead.objects.filter(assigned_to__isnull=True).count()
         total_customers = Customer.objects.count()
         total_domains = DomainType.objects.filter(is_active=True).count()
         total_teams = Team.objects.filter(is_active=True).count()
@@ -23,8 +28,15 @@ class AdminOverviewView(APIView):
             'new', 'contacted', 'replied', 'interested',
             'meeting_scheduled', 'proposal_sent', 'negotiation', 'won', 'lost'
         ]
-        status_counts = Lead.objects.values('status').annotate(c=Count('id'))
-        status_map = {item['status']: item['c'] for item in status_counts}
+        status_rows = list(
+            Lead.objects.values('status').annotate(
+                c=Count('id'),
+                unassigned=Count('id', filter=Q(assigned_to__isnull=True)),
+            )
+        )
+        total_leads = sum(r['c'] for r in status_rows)
+        unassigned_leads = sum(r['unassigned'] for r in status_rows)
+        status_map = {item['status']: item['c'] for item in status_rows}
         status_breakdown = {s: status_map.get(s, 0) for s in statuses}
 
         won_count = status_breakdown.get('won', 0)
@@ -55,16 +67,44 @@ class AdminCompaniesView(APIView):
             qs = qs.filter(Q(name__icontains=search) | Q(email__icontains=search))
 
         qs = qs.order_by('-created_at')
+        users, pagination = paginate_queryset(qs, request, default_page_size=50, max_page_size=100)
+        company_ids = [u.id for u in users]
+
+        assigned_map = {}
+        uploaded_map = {}
+        customers_map = {}
+
+        if company_ids:
+            for row in (
+                Lead.objects.filter(assigned_to_id__in=company_ids)
+                .values('assigned_to_id')
+                .annotate(
+                    total=Count('id'),
+                    won=Count('id', filter=Q(status='won')),
+                    lost=Count('id', filter=Q(status='lost')),
+                    last_activity=Max('updated_at'),
+                )
+            ):
+                assigned_map[row['assigned_to_id']] = row
+
+            for row in (
+                Lead.objects.filter(created_by_id__in=company_ids)
+                .values('created_by_id')
+                .annotate(c=Count('id'))
+            ):
+                uploaded_map[row['created_by_id']] = row['c']
+
+            for row in (
+                Customer.objects.filter(owner_id__in=company_ids)
+                .values('owner_id')
+                .annotate(c=Count('id'))
+            ):
+                customers_map[row['owner_id']] = row['c']
 
         results = []
-        for u in qs:
-            assigned_count = Lead.objects.filter(assigned_to_id=u.id).count()
-            uploaded_count = Lead.objects.filter(created_by_id=u.id).count()
-            customers_count = Customer.objects.filter(owner_id=u.id).count()
-            won_count = Lead.objects.filter(assigned_to_id=u.id, status='won').count()
-            lost_count = Lead.objects.filter(assigned_to_id=u.id, status='lost').count()
-            last_activity = Lead.objects.filter(assigned_to_id=u.id).aggregate(m=Max('updated_at'))['m']
-
+        for u in users:
+            a = assigned_map.get(u.id, {})
+            last_activity = a.get('last_activity')
             results.append({
                 'id': u.id,
                 '_id': u.id,
@@ -74,17 +114,24 @@ class AdminCompaniesView(APIView):
                 'companyName': u.name,
                 'isActive': bool(u.is_active),
                 'createdAt': u.created_at.isoformat() if u.created_at else None,
-                'totalLeads': assigned_count,
-                'uploadedLeads': uploaded_count,
-                'customers': customers_count,
-                'wonLeads': won_count,
-                'lostLeads': lost_count,
+                'totalLeads': a.get('total', 0),
+                'uploadedLeads': uploaded_map.get(u.id, 0),
+                'customers': customers_map.get(u.id, 0),
+                'wonLeads': a.get('won', 0),
+                'lostLeads': a.get('lost', 0),
                 'lastActivityAt': last_activity.isoformat() if last_activity else None,
             })
 
         return Response({
             'success': True,
-            'count': len(results),
+            'count': pagination['total'],
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
             'companies': results
         })
 
@@ -97,10 +144,12 @@ class AdminCompanyDetailView(APIView):
         if not u:
             return Response({'success': False, 'message': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        assigned = Lead.objects.filter(assigned_to_id=id).count()
+        assigned_agg = Lead.objects.filter(assigned_to_id=id).aggregate(
+            total=Count('id'),
+            won=Count('id', filter=Q(status='won')),
+            lost=Count('id', filter=Q(status='lost')),
+        )
         uploaded = Lead.objects.filter(created_by_id=id).count()
-        won = Lead.objects.filter(assigned_to_id=id, status='won').count()
-        lost = Lead.objects.filter(assigned_to_id=id, status='lost').count()
 
         return Response({
             'success': True,
@@ -115,10 +164,10 @@ class AdminCompanyDetailView(APIView):
                 'createdAt': u.created_at.isoformat() if u.created_at else None,
             },
             'stats': {
-                'total': assigned,
+                'total': assigned_agg['total'] or 0,
                 'uploaded': uploaded,
-                'won': won,
-                'lost': lost,
+                'won': assigned_agg['won'] or 0,
+                'lost': assigned_agg['lost'] or 0,
             }
         })
 
@@ -132,16 +181,39 @@ class AdminCompanyLeadsView(APIView):
             return Response({'success': False, 'message': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         qs = Lead.objects.filter(assigned_to_id=id)
+
         stat = request.query_params.get('status')
-        if stat and stat != 'all':
+        if stat == 'active':
+            qs = qs.exclude(status__in=['won', 'lost'])
+        elif stat and stat != 'all':
             qs = qs.filter(status=stat)
 
-        qs = qs.select_related('domain_type', 'assigned_to', 'created_by').order_by('-created_at')
-        leads_list = [present_lead(lead) for lead in qs]
+        search = request.query_params.get('search', '').strip()
+        if search:
+            qs = qs.filter(
+                Q(name__icontains=search) |
+                Q(email__icontains=search) |
+                Q(company__icontains=search) |
+                Q(phone__icontains=search) |
+                Q(city__icontains=search) |
+                Q(state__icontains=search)
+            )
+
+        order_by = 'created_at' if request.query_params.get('sort') == 'oldest' else '-created_at'
+        qs = qs.select_related(*LEAD_SUMMARY_SELECT_RELATED).order_by(order_by)
+        leads_rows, pagination = paginate_queryset(qs, request, default_page_size=25, max_page_size=100)
+        leads_list = [present_lead_summary(lead) for lead in leads_rows]
 
         return Response({
             'success': True,
             'count': len(leads_list),
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
             'leads': leads_list
         })
 
@@ -150,11 +222,11 @@ class AdminCompanyLeadDetailView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request, id, lid):
-        lead = Lead.objects.filter(
+        lead = get_lead_detail_queryset().filter(
             id=lid
         ).filter(
             Q(assigned_to_id=id) | Q(created_by_id=id)
-        ).select_related('domain_type', 'assigned_to', 'created_by').first()
+        ).first()
 
         if not lead:
             return Response({'success': False, 'message': 'Lead not found.'}, status=status.HTTP_404_NOT_FOUND)
@@ -171,13 +243,37 @@ class AdminAllLeadsView(APIView):
     def get(self, request):
         qs = Lead.objects.all()
 
+        search = request.query_params.get('search', '').strip()
+        if search:
+            qs = qs.filter(
+                Q(name__icontains=search) |
+                Q(email__icontains=search) |
+                Q(company__icontains=search) |
+                Q(phone__icontains=search) |
+                Q(address__icontains=search) |
+                Q(primary_domain__icontains=search) |
+                Q(final_domain__icontains=search) |
+                Q(city__icontains=search) |
+                Q(state__icontains=search)
+            )
+
         stat = request.query_params.get('status')
-        if stat and stat != 'all':
+        if stat == 'active':
+            qs = qs.exclude(status__in=['won', 'lost'])
+        elif stat and stat != 'all':
             qs = qs.filter(status=stat)
 
         domain_type_id = request.query_params.get('domainTypeId')
         if domain_type_id:
             qs = qs.filter(domain_type_id=domain_type_id)
+
+        source = request.query_params.get('source')
+        if source and source != 'all':
+            qs = qs.filter(source=source)
+
+        company_id = request.query_params.get('companyId')
+        if company_id and company_id != 'all':
+            qs = qs.filter(assigned_to_id=company_id)
 
         assigned = request.query_params.get('assigned')
         if assigned == 'no':
@@ -185,12 +281,36 @@ class AdminAllLeadsView(APIView):
         elif assigned == 'yes':
             qs = qs.filter(assigned_to__isnull=False)
 
-        qs = qs.select_related('domain_type', 'assigned_to', 'created_by').order_by('-created_at')
-        leads_list = [present_lead(lead) for lead in qs]
+        stats_agg = qs.aggregate(
+            total=Count('id'),
+            won=Count('id', filter=Q(status='won')),
+            lost=Count('id', filter=Q(status='lost')),
+            companies_count=Count('assigned_to_id', distinct=True),
+        )
+
+        order_by = 'created_at' if request.query_params.get('sort') == 'oldest' else '-created_at'
+        ordered_qs = qs.select_related(*LEAD_SUMMARY_SELECT_RELATED).order_by(order_by)
+        leads_rows, pagination = paginate_queryset(
+            ordered_qs, request, default_page_size=25, max_page_size=100, total=stats_agg['total']
+        )
+        leads_list = [present_lead_summary(lead) for lead in leads_rows]
 
         return Response({
             'success': True,
             'count': len(leads_list),
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
+            'stats': {
+                'total': stats_agg['total'] or 0,
+                'won': stats_agg['won'] or 0,
+                'lost': stats_agg['lost'] or 0,
+                'companiesRepresented': stats_agg['companies_count'] or 0,
+            },
             'leads': leads_list
         })
 
@@ -213,8 +333,7 @@ class AdminAuditLogsView(APIView):
         if action:
             qs = qs.filter(action__icontains=action)
 
-        limit = min(int(request.query_params.get('limit', 200)), 500)
-        logs = qs[:limit]
+        logs, pagination = paginate_queryset(qs, request, default_page_size=50, max_page_size=500)
 
         results = []
         for log in logs:
@@ -233,5 +352,12 @@ class AdminAuditLogsView(APIView):
 
         return Response({
             'success': True,
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
             'logs': results
         })

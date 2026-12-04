@@ -11,51 +11,6 @@ from api.permissions import IsAuthenticated, IsAdminUser
 from api.helpers import safe_user, verify_password, hash_password, create_audit_log
 
 
-# class LoginView(APIView):
-#     permission_classes = [AllowAny]
-
-#     # def post(self, request):
-#     #     email = request.data.get('email', '').strip().lower()
-#     def post(self, request):
-#         raw_body = request._request.body
-#         parsed_data = request.data
-
-#         print(
-#             "LOGIN BODY DIAGNOSTIC:",
-#             {
-#                 "raw_body_length": len(raw_body),
-#                 "content_type": request.content_type,
-#                 "data_type": type(parsed_data).__name__,
-#                 "data_keys": list(parsed_data.keys())
-#                 if hasattr(parsed_data, "keys") else []
-#             },
-#             flush=True
-#         )
-
-#         email = request.data.get('email', '').strip().lower()
-#         password = request.data.get('password', '')
-
-#         if not email or not password:
-#             return Response(
-#                 {'success': False, 'message': 'Email and password are required.'},
-#                 status=status.HTTP_400_BAD_REQUEST
-#             )
-
-#         user = User.objects.filter(email=email).first()
-#         if not user or not user.is_active or not verify_password(password, user.password):
-#             return Response(    
-#                 {'success': False, 'message': 'Invalid email or password.'},
-#                 status=status.HTTP_401_UNAUTHORIZED
-#             )
-
-#         token = generate_token(user.id)
-#         return Response({
-#             'success': True,
-#             'message': 'Login successful.',
-#             'token': token,
-#             'user': safe_user(user)
-#         })
-
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -161,17 +116,49 @@ class UserListView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        users = User.objects.filter(role__in=['admin', 'lead_user']).order_by('name')
+        from django.db.models import Count
+        from api.helpers import paginate_queryset
+
+        qs = User.objects.filter(role__in=['admin', 'lead_user']).order_by('name')
+        users, pagination = paginate_queryset(qs, request, default_page_size=50, max_page_size=100)
+        user_ids = [u.id for u in users]
+
+        assigned_map = {}
+        created_map = {}
+        if user_ids:
+            for row in (
+                Lead.objects.filter(assigned_to_id__in=user_ids)
+                .values('assigned_to_id')
+                .annotate(c=Count('id'))
+            ):
+                assigned_map[row['assigned_to_id']] = row['c']
+            for row in (
+                Lead.objects.filter(created_by_id__in=user_ids)
+                .values('created_by_id')
+                .annotate(c=Count('id'))
+            ):
+                created_map[row['created_by_id']] = row['c']
+
         result = []
         for u in users:
             data = safe_user(u)
             data['_count'] = {
-                'assignedLeads': u.assigned_leads.count(),
-                'createdLeads': u.created_leads.count()
+                'assignedLeads': assigned_map.get(u.id, 0),
+                'createdLeads': created_map.get(u.id, 0),
             }
             result.append(data)
 
-        return Response({'success': True, 'users': result})
+        return Response({
+            'success': True,
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
+            'users': result,
+        })
 
 
 class DeactivationImpactView(APIView):
@@ -185,8 +172,13 @@ class DeactivationImpactView(APIView):
         if target.role == 'admin' and actor.role != 'super_admin':
             return Response({'success': False, 'message': 'Only Super Admin can manage an Admin.'}, status=status.HTTP_403_FORBIDDEN)
 
-        active_leads = Lead.objects.filter(assigned_to_id=id).exclude(status__in=['won', 'lost'])
-        domain_ids = list(set(active_leads.values_list('domain_type_id', flat=True)))
+        active_lead_domain_ids = list(
+            Lead.objects.filter(assigned_to_id=id)
+            .exclude(status__in=['won', 'lost'])
+            .values_list('domain_type_id', flat=True)
+        )
+        active_lead_count = len(active_lead_domain_ids)
+        domain_ids = list(set(active_lead_domain_ids))
 
         memberships = TeamMember.objects.filter(
             user_id=id,
@@ -213,7 +205,7 @@ class DeactivationImpactView(APIView):
 
         return Response({
             'success': True,
-            'activeLeadCount': active_leads.count(),
+            'activeLeadCount': active_lead_count,
             'activeDomainCount': len(domain_ids),
             'eligibleReplacements': eligible
         })

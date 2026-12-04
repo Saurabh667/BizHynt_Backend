@@ -3,18 +3,40 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 
-from api.models import Customer, Lead, User
+from api.models import Customer, Lead, LeadAssignmentHistory, LeadFollowUp, LeadNote, User
 from api.permissions import IsAuthenticated
-from api.helpers import safe_user, present_lead, create_audit_log
+from api.helpers import (
+    create_audit_log,
+    paginate_queryset,
+    present_lead,
+    present_lead_summary,
+    safe_user,
+)
 
 
-def present_customer(c):
-    if not c:
-        return None
+def _get_customer_detail_queryset():
+    return Customer.objects.select_related(
+        'lead__domain_type',
+        'lead__assigned_to',
+        'lead__created_by',
+        'lead__customer',
+        'owner',
+        'converted_by',
+    ).prefetch_related(
+        Prefetch('lead__notes', queryset=LeadNote.objects.select_related('created_by').order_by('id')),
+        Prefetch('lead__follow_ups', queryset=LeadFollowUp.objects.select_related('created_by').order_by('id')),
+        Prefetch(
+            'lead__assignment_history',
+            queryset=LeadAssignmentHistory.objects.select_related(
+                'from_user', 'to_user', 'performed_by'
+            ).order_by('-created_at'),
+        ),
+    )
 
-    lead_data = present_lead(c.lead) if c.lead else None
+
+def _present_customer_base(c, lead_data):
     owner_data = safe_user(c.owner) if c.owner else None
     converted_by_data = safe_user(c.converted_by) if c.converted_by else None
 
@@ -37,6 +59,20 @@ def present_customer(c):
     }
 
 
+def present_customer_summary(c):
+    if not c:
+        return None
+    lead_data = present_lead_summary(c.lead) if c.lead else None
+    return _present_customer_base(c, lead_data)
+
+
+def present_customer(c):
+    if not c:
+        return None
+    lead_data = present_lead(c.lead) if c.lead else None
+    return _present_customer_base(c, lead_data)
+
+
 class CustomerListView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -48,9 +84,34 @@ class CustomerListView(APIView):
         if user.role not in ['super_admin', 'admin']:
             qs = qs.filter(owner_id=user.id)
 
+        search = request.query_params.get('search', '').strip()
+        if search:
+            qs = qs.filter(
+                Q(lead__name__icontains=search) |
+                Q(lead__company__icontains=search) |
+                Q(lead__email__icontains=search) |
+                Q(lead__domain_type__name__icontains=search) |
+                Q(owner__name__icontains=search) |
+                Q(requirement__icontains=search) |
+                Q(service__icontains=search) |
+                Q(contact_person__icontains=search)
+            )
+
         qs = qs.order_by('-converted_at')
-        customers = [present_customer(c) for c in qs]
-        return Response({'success': True, 'customers': customers})
+        rows, pagination = paginate_queryset(qs, request, default_page_size=25, max_page_size=100)
+        customers = [present_customer_summary(c) for c in rows]
+        return Response({
+            'success': True,
+            'count': len(customers),
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
+            'customers': customers,
+        })
 
 
 class CustomerDetailView(APIView):
@@ -58,11 +119,7 @@ class CustomerDetailView(APIView):
 
     def get(self, request, id):
         user = request.user
-        qs = Customer.objects.filter(id=id).select_related(
-            'lead__domain_type', 'lead__assigned_to', 'lead__created_by', 'owner', 'converted_by'
-        ).prefetch_related(
-            'lead__assignment_history__from_user', 'lead__assignment_history__to_user', 'lead__assignment_history__performed_by'
-        )
+        qs = _get_customer_detail_queryset().filter(id=id)
         if user.role not in ['super_admin', 'admin']:
             qs = qs.filter(owner_id=user.id)
 
@@ -98,6 +155,7 @@ class CustomerDetailView(APIView):
         create_audit_log(
             user.id, 'customer', id, 'customer_updated', new_value=updated_data
         )
+        customer = _get_customer_detail_queryset().get(id=id)
 
         return Response({
             'success': True,
@@ -152,7 +210,7 @@ class CustomerConvertFromLeadView(APIView):
                 user.id, 'customer', customer.id, 'lead_converted_to_customer', new_value={'leadId': leadId}
             )
 
-        customer.refresh_from_db()
+        customer = _get_customer_detail_queryset().get(id=customer.id)
         return Response({
             'success': True,
             'message': 'Lead won and customer created successfully.',

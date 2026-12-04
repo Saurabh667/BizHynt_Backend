@@ -192,7 +192,8 @@ class SmCustomerDetailView(APIView):
         users = {u.id: u.name for u in User.objects.filter(id__in=[cust.created_by_id, cust.updated_by_id])}
 
         accounts_list = []
-        for a in cust.accounts.filter(archived_at__isnull=True):
+        active_accounts = [a for a in cust.accounts.all() if a.archived_at is None]
+        for a in active_accounts:
             platform_data = None
             if a.platform_record:
                 platform_data = {
@@ -224,7 +225,7 @@ class SmCustomerDetailView(APIView):
                 'platformRecord': platform_data,
                 'managers': managers_data,
                 'updatedAt': a.updated_at.isoformat() if a.updated_at else None,
-                '_count': {'versions': a.versions.count()}
+                '_count': {'versions': len(a.versions.all())}
             })
 
         return Response({

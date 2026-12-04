@@ -10,7 +10,15 @@ from django.db.models import Count, Q
 
 from api.models import Lead, DomainType, User, TeamMember, LeadAssignmentHistory, Customer, LeadNote, LeadFollowUp
 from api.permissions import IsAuthenticated, IsAdminUser
-from api.helpers import safe_user, present_lead, create_audit_log
+from api.helpers import (
+    LEAD_SUMMARY_SELECT_RELATED,
+    create_audit_log,
+    get_lead_detail_queryset,
+    paginate_queryset,
+    present_lead,
+    present_lead_summary,
+    safe_user,
+)
 from api.import_util import (
     clean_email, norm_phone, norm_website, map_import_row, validate_import_row
 )
@@ -35,22 +43,24 @@ def check_duplicate_lead(d, exclude_id=None):
     if exclude_id:
         qs = qs.exclude(id=exclude_id)
 
-    q_or = Q()
     if email:
-        q_or |= Q(email=email)
-    if phone:
-        q_or |= Q(phone__isnull=False)
-    if website:
-        q_or |= Q(website__isnull=False)
+        email_match = qs.filter(email__iexact=email).only('id', 'name', 'email', 'phone', 'website').first()
+        if email_match:
+            return email_match
 
-    candidates = list(qs.filter(q_or)[:500])
-    for c in candidates:
-        if email and clean_email(c.email) == email:
-            return c
-        if phone and norm_phone(c.phone) == phone:
-            return c
-        if website and norm_website(c.website) == website:
-            return c
+    if phone or website:
+        q_pw = Q()
+        if phone:
+            q_pw |= Q(phone__isnull=False) & ~Q(phone='')
+        if website:
+            q_pw |= Q(website__isnull=False) & ~Q(website='')
+
+        candidates = list(qs.filter(q_pw).only('id', 'name', 'phone', 'website')[:500])
+        for c in candidates:
+            if phone and norm_phone(c.phone) == phone:
+                return c
+            if website and norm_website(c.website) == website:
+                return c
 
     return None
 
@@ -86,12 +96,18 @@ class LeadListView(APIView):
                 Q(name__icontains=search) |
                 Q(email__icontains=search) |
                 Q(company__icontains=search) |
+                Q(phone__icontains=search) |
+                Q(address__icontains=search) |
+                Q(primary_domain__icontains=search) |
+                Q(final_domain__icontains=search) |
                 Q(city__icontains=search) |
                 Q(state__icontains=search)
             )
 
         status_param = request.query_params.get('status')
-        if status_param and status_param != 'all':
+        if status_param == 'active':
+            q_filter &= ~Q(status__in=['won', 'lost'])
+        elif status_param and status_param != 'all':
             q_filter &= Q(status=status_param)
 
         domain_type_id = request.query_params.get('domainTypeId')
@@ -99,7 +115,9 @@ class LeadListView(APIView):
             q_filter &= Q(domain_type_id=domain_type_id)
 
         assigned_to_id = request.query_params.get('assignedToId')
-        if assigned_to_id:
+        if assigned_to_id == 'unassigned':
+            q_filter &= Q(assigned_to__isnull=True)
+        elif assigned_to_id:
             q_filter &= Q(assigned_to_id=assigned_to_id)
 
         source = request.query_params.get('source')
@@ -107,14 +125,34 @@ class LeadListView(APIView):
             q_filter &= Q(source=source)
 
         order_by = 'created_at' if request.query_params.get('sort') == 'oldest' else '-created_at'
-        rows = Lead.objects.filter(q_filter).select_related(
-            'domain_type', 'assigned_to', 'created_by'
-        ).prefetch_related('notes', 'follow_ups').order_by(order_by)
+        base_qs = Lead.objects.filter(q_filter)
+        quick_agg = base_qs.aggregate(
+            total=Count('id'),
+            with_email=Count('id', filter=Q(email__isnull=False) & ~Q(email='')),
+            with_website=Count('id', filter=Q(website__isnull=False) & ~Q(website='')),
+        )
 
-        leads_data = [present_lead(l) for l in rows]
+        rows_qs = base_qs.select_related(*LEAD_SUMMARY_SELECT_RELATED).order_by(order_by)
+        rows, pagination = paginate_queryset(
+            rows_qs, request, default_page_size=25, max_page_size=100, total=quick_agg['total']
+        )
+
+        leads_data = [present_lead_summary(l) for l in rows]
         return Response({
             'success': True,
             'count': len(leads_data),
+            'total': pagination['total'],
+            'page': pagination['page'],
+            'pageSize': pagination['pageSize'],
+            'totalPages': pagination['totalPages'],
+            'hasNext': pagination['hasNext'],
+            'hasPrev': pagination['hasPrev'],
+            'pagination': pagination,
+            'quickStats': {
+                'total': quick_agg['total'],
+                'withEmail': quick_agg['with_email'],
+                'withWebsite': quick_agg['with_website'],
+            },
             'leads': leads_data
         })
 
@@ -195,7 +233,7 @@ class LeadListView(APIView):
                 new_value={'domainTypeId': domain.id, 'assignedToId': assignee.id if assignee else None, 'method': 'manual'}
             )
 
-        lead.refresh_from_db()
+        lead = get_lead_detail_queryset().get(id=lead.id)
         return Response({
             'success': True,
             'message': 'Lead created and assigned successfully.' if assignee else 'Lead created and added to Unassigned.',
@@ -210,22 +248,29 @@ class LeadStatsView(APIView):
         user = request.user
         scope_q = get_view_scope(user)
 
-        total = Lead.objects.filter(scope_q).count()
-
         statuses = [
             'new', 'contacted', 'replied', 'interested',
             'meeting_scheduled', 'proposal_sent', 'negotiation', 'won', 'lost'
         ]
-        status_counts = Lead.objects.filter(scope_q).values('status').annotate(c=Count('id'))
-        s_map = {item['status']: item['c'] for item in status_counts}
+        grouped = Lead.objects.filter(scope_q).values('status', 'source').annotate(c=Count('id'))
+        s_map = {}
+        src_map = {}
+        total = 0
+        for row in grouped:
+            count_val = row['c']
+            total += count_val
+            st = row['status']
+            sc = row['source']
+            s_map[st] = s_map.get(st, 0) + count_val
+            src_map[sc] = src_map.get(sc, 0) + count_val
+
         stats_dict = {s: s_map.get(s, 0) for s in statuses}
         stats_dict['total'] = total
         converted = stats_dict.get('won', 0)
         stats_dict['converted'] = converted
         stats_dict['conversionRate'] = round((converted / total * 100), 1) if total > 0 else 0
 
-        sources_counts = Lead.objects.filter(scope_q).values('source').annotate(c=Count('id'))
-        sources_list = [{'_id': sc['source'], 'count': sc['c']} for sc in sources_counts]
+        sources_list = [{'_id': k, 'count': v} for k, v in src_map.items()]
 
         return Response({
             'success': True,
@@ -246,38 +291,47 @@ class LeadDashboardView(APIView):
         seven_days_ago = today_start - timedelta(days=6)
         tomorrow_start = today_start + timedelta(days=1)
 
-        new_count = Lead.objects.filter(
-            scope_q, status='new', created_at__gte=seven_days_ago, created_at__lt=tomorrow_start
-        ).count()
-        won_count = Lead.objects.filter(
-            scope_q, status='won', won_at__gte=seven_days_ago, won_at__lt=tomorrow_start
-        ).count()
-        lost_count = Lead.objects.filter(
-            scope_q, status='lost', lost_at__gte=seven_days_ago, lost_at__lt=tomorrow_start
-        ).count()
-
-        conversion_trend = []
+        agg_kwargs = {
+            'new_count': Count('id', filter=Q(status='new', created_at__gte=seven_days_ago, created_at__lt=tomorrow_start)),
+            'won_count': Count('id', filter=Q(status='won', won_at__gte=seven_days_ago, won_at__lt=tomorrow_start)),
+            'lost_count': Count('id', filter=Q(status='lost', lost_at__gte=seven_days_ago, lost_at__lt=tomorrow_start)),
+        }
+        day_keys = []
         for i in range(6, -1, -1):
             day_start = today_start - timedelta(days=i)
             day_end = day_start + timedelta(days=1)
+            day_str = day_start.strftime('%Y-%m-%d')
+            won_key = f'won_{i}'
+            lost_key = f'lost_{i}'
+            agg_kwargs[won_key] = Count('id', filter=Q(status='won', won_at__gte=day_start, won_at__lt=day_end))
+            agg_kwargs[lost_key] = Count('id', filter=Q(status='lost', lost_at__gte=day_start, lost_at__lt=day_end))
+            day_keys.append((day_str, won_key, lost_key))
 
-            w = Lead.objects.filter(scope_q, status='won', won_at__gte=day_start, won_at__lt=day_end).count()
-            l = Lead.objects.filter(scope_q, status='lost', lost_at__gte=day_start, lost_at__lt=day_end).count()
+        counts = Lead.objects.filter(scope_q).aggregate(**agg_kwargs)
 
-            conversion_trend.append({
-                'date': day_start.strftime('%Y-%m-%d'),
-                'won': w,
-                'lost': l
-            })
+        conversion_trend = [
+            {
+                'date': day_str,
+                'won': counts[won_key] or 0,
+                'lost': counts[lost_key] or 0,
+            }
+            for day_str, won_key, lost_key in day_keys
+        ]
+
+        recent_qs = Lead.objects.filter(
+            scope_q, created_at__gte=seven_days_ago
+        ).select_related(*LEAD_SUMMARY_SELECT_RELATED).order_by('-created_at')[:5]
+        recent_leads = [present_lead_summary(l) for l in recent_qs]
 
         return Response({
             'success': True,
             'stats': {
-                'new': new_count,
-                'won': won_count,
-                'lost': lost_count,
+                'new': counts['new_count'] or 0,
+                'won': counts['won_count'] or 0,
+                'lost': counts['lost_count'] or 0,
             },
-            'conversionTrend': conversion_trend
+            'conversionTrend': conversion_trend,
+            'recentLeads': recent_leads,
         })
 
 
@@ -319,9 +373,9 @@ class LeadFollowUpsView(APIView):
 
         leads = Lead.objects.filter(
             scope_q, follow_up_date__isnull=False
-        ).select_related('domain_type', 'assigned_to', 'created_by').order_by('follow_up_date')
+        ).select_related(*LEAD_SUMMARY_SELECT_RELATED).order_by('follow_up_date')
 
-        all_list = [present_lead(l) for l in leads]
+        all_list = [present_lead_summary(l) for l in leads]
 
         now = datetime.now(timezone.utc)
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -406,10 +460,19 @@ class LeadImportView(APIView):
         if not rows_data:
             return Response({'success': False, 'message': 'No rows were found in the spreadsheet.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Existing lead emails and phones
-        existing_leads = Lead.objects.values('email', 'phone')
-        existing_emails = {clean_email(x['email']) for x in existing_leads if clean_email(x['email'])}
-        existing_phones = {norm_phone(x['phone']) for x in existing_leads if norm_phone(x['phone'])}
+        # Existing lead emails and phones (fetch only non-empty scalars needed for dedup)
+        email_vals = (
+            Lead.objects.exclude(email__isnull=True)
+            .exclude(email='')
+            .values_list('email', flat=True)
+        )
+        phone_vals = (
+            Lead.objects.exclude(phone__isnull=True)
+            .exclude(phone='')
+            .values_list('phone', flat=True)
+        )
+        existing_emails = {clean_email(e) for e in email_vals if clean_email(e)}
+        existing_phones = {norm_phone(p) for p in phone_vals if norm_phone(p)}
 
         seen_emails = set()
         seen_phones = set()
@@ -515,12 +578,10 @@ class LeadDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def _accessible_lead(self, id, user):
-        qs = Lead.objects.filter(id=id)
+        qs = get_lead_detail_queryset().filter(id=id)
         if user.role == 'lead_user':
             qs = qs.filter(Q(assigned_to_id=user.id) | Q(created_by_id=user.id))
-        return qs.select_related('domain_type', 'assigned_to', 'created_by').prefetch_related(
-            'notes__created_by', 'follow_ups__created_by', 'assignment_history__from_user', 'assignment_history__to_user'
-        ).first()
+        return qs.first()
 
     def get(self, request, id):
         lead = self._accessible_lead(id, request.user)
@@ -572,6 +633,7 @@ class LeadDetailView(APIView):
             lead.image_urls = data['imageUrls'] if isinstance(data['imageUrls'], list) and data['imageUrls'] else None
 
         lead.save()
+        lead = get_lead_detail_queryset().get(id=lead.id)
         return Response({'success': True, 'message': 'Lead updated successfully.', 'lead': present_lead(lead)})
 
     def delete(self, request, id):
@@ -784,6 +846,7 @@ class LeadStatusView(APIView):
             new_value={'status': lead.status, 'lostReason': lead.lost_reason}
         )
 
+        lead = get_lead_detail_queryset().get(id=id)
         return Response({'success': True, 'message': 'Lead status updated.', 'lead': present_lead(lead)})
 
 
@@ -805,6 +868,7 @@ class LeadLegacyFollowUpView(APIView):
 
         lead.follow_up_date = parsed
         lead.save(update_fields=['follow_up_date'])
+        lead = get_lead_detail_queryset().get(id=id)
 
         return Response({
             'success': True,
@@ -846,6 +910,7 @@ class LeadFollowUpCreateView(APIView):
         earliest = LeadFollowUp.objects.filter(lead=lead, status='pending').order_by('due_date').first()
         lead.follow_up_date = earliest.due_date if earliest else None
         lead.save(update_fields=['follow_up_date'])
+        lead = get_lead_detail_queryset().get(id=id)
 
         return Response({
             'success': True,
@@ -871,6 +936,7 @@ class LeadFollowUpStatusView(APIView):
         earliest = LeadFollowUp.objects.filter(lead=lead, status='pending').order_by('due_date').first()
         lead.follow_up_date = earliest.due_date if earliest else None
         lead.save(update_fields=['follow_up_date'])
+        lead = get_lead_detail_queryset().get(id=id)
 
         return Response({
             'success': True,
@@ -887,6 +953,7 @@ class LeadFollowUpStatusView(APIView):
         earliest = LeadFollowUp.objects.filter(lead=lead, status='pending').order_by('due_date').first()
         lead.follow_up_date = earliest.due_date if earliest else None
         lead.save(update_fields=['follow_up_date'])
+        lead = get_lead_detail_queryset().get(id=id)
 
         return Response({
             'success': True,
@@ -912,6 +979,7 @@ class LeadNoteCreateView(APIView):
             text=text,
             created_by=request.user
         )
+        lead = get_lead_detail_queryset().get(id=id)
 
         return Response({
             'success': True,
@@ -924,7 +992,7 @@ class LeadNoteCreateView(APIView):
         if not deleted:
             return Response({'success': False, 'message': 'Note not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        lead = Lead.objects.get(id=id)
+        lead = get_lead_detail_queryset().get(id=id)
         return Response({
             'success': True,
             'message': 'Note deleted successfully.',

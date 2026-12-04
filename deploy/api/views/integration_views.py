@@ -64,9 +64,10 @@ class IntegrationImportLeadsView(APIView):
         if not leads_input or not isinstance(leads_input, list):
             return Response({'success': False, 'message': 'At least one lead is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        existing_leads = Lead.objects.values('email', 'phone')
-        existing_emails = {clean_email(x['email']) for x in existing_leads if clean_email(x['email'])}
-        existing_phones = {norm_phone(x['phone']) for x in existing_leads if norm_phone(x['phone'])}
+        email_vals = Lead.objects.exclude(email__isnull=True).exclude(email='').values_list('email', flat=True)
+        phone_vals = Lead.objects.exclude(phone__isnull=True).exclude(phone='').values_list('phone', flat=True)
+        existing_emails = {clean_email(e) for e in email_vals if clean_email(e)}
+        existing_phones = {norm_phone(p) for p in phone_vals if norm_phone(p)}
 
         seen_emails = set()
         seen_phones = set()
@@ -184,9 +185,10 @@ class IntegrationImportLeadsFileView(APIView):
                 if any(v is not None and str(v).strip() for v in row_dict.values()):
                     rows_data.append(row_dict)
 
-        existing_leads = Lead.objects.values('email', 'phone')
-        existing_emails = {clean_email(x['email']) for x in existing_leads if clean_email(x['email'])}
-        existing_phones = {norm_phone(x['phone']) for x in existing_leads if norm_phone(x['phone'])}
+        email_vals = Lead.objects.exclude(email__isnull=True).exclude(email='').values_list('email', flat=True)
+        phone_vals = Lead.objects.exclude(phone__isnull=True).exclude(phone='').values_list('phone', flat=True)
+        existing_emails = {clean_email(e) for e in email_vals if clean_email(e)}
+        existing_phones = {norm_phone(p) for p in phone_vals if norm_phone(p)}
 
         seen_emails = set()
         seen_phones = set()

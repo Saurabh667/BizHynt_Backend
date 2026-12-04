@@ -44,6 +44,7 @@ MIDDLEWARE = [
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
+    'api.middleware.ChunkedBodyContentLengthMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -87,16 +88,24 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.mysql',
+        'ENGINE': 'api.db_backend',
         'NAME': os.getenv('DB_NAME'),
         'USER': os.getenv('DB_USER'),
         'PASSWORD': os.getenv('DB_PASSWORD'),
         'HOST': os.getenv('DB_HOST'),
         'PORT': os.getenv('DB_PORT', '4000'),
+        # CONN_MAX_AGE is 0 so Django cleanly returns each connection to the
+        # ASGI-safe LIFO pool in api.db_backend at request_finished (instead of
+        # tying persistence to per-request ThreadSensitiveContext).
+        'CONN_MAX_AGE': 0,
+        'CONN_HEALTH_CHECKS': True,
         'OPTIONS': {
             'charset': 'utf8mb4',
+            'connect_timeout': 10,
+            'read_timeout': 30,
+            'write_timeout': 30,
             'ssl': {
-                'ca': str(BASE_DIR / os.getenv('DB_SSL_CA')),
+                'ca': str(BASE_DIR / (os.getenv('DB_SSL_CA') or 'certificates/ca.pem')),
             },
         },
     }
@@ -137,6 +146,8 @@ CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "https://bizhynt.vercel.app",
+
 ]
 
 # REST Framework Configuration
